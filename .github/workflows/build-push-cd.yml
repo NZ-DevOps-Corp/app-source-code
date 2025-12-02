@@ -1,0 +1,82 @@
+# File: app-source-code/.github/workflows/build-push-cd.yml (NEW CORPORATE CI/CD)
+
+name: App Build, Scan, & CD (GitOps Trigger)
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-scan-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1. GOVERNANCE: Static Code/Security Scanning
+      - name: Run Static Analysis (e.g., Checkov for Dockerfile)
+        # Check for non-root user, multi-stage build, etc.
+        uses: bridgecrewio/checkov-action@v1
+        with:
+          directory: .
+          framework: dockerfile
+          soft_fail: true # Allow non-critical failures to pass
+
+      # 2. BUILD AND PUSH to Corporate ACR
+      - name: Azure Login for ACR
+        uses: azure/docker-login@v1
+        with:
+          login-server: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }} 
+      
+      - name: Build and Tag Docker Image
+        id: build_image
+        run: |
+          IMAGE_TAG=${{ secrets.ACR_LOGIN_SERVER }}/app-source-code:${{ github.sha }}
+          docker build -t $IMAGE_TAG .
+          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_OUTPUT
+
+      # 3. SECURITY: Image Scanning (Mandatory)
+      - name: Scan Image for Vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.build_image.outputs.IMAGE_TAG }}
+          format: 'table'
+          exit-code: '1' # Fail if critical/high vulnerabilities are found
+
+      - name: Push to ACR
+        run: docker push ${{ steps.build_image.outputs.IMAGE_TAG }}
+
+    outputs:
+      new_image_tag: ${{ steps.build_image.outputs.IMAGE_TAG }}
+
+  update-gitops-repo:
+    needs: build-scan-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Required to commit to the other repo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: NZ-DevOps-Corp/app-config-gitops # Checkout the config repo
+          path: app-config
+          # CRITICAL: Use a PAT with write access to the app-config-gitops repo
+          token: ${{ secrets.REPO_SYNC_PAT }} 
+
+      - name: Update Kubernetes Manifest with new image tag
+        run: |
+          NEW_TAG=${{ needs.build-scan-push.outputs.new_image_tag }}
+          # This command updates the 'image:' line in the application manifest
+          sed -i "s|image:.*|image: ${NEW_TAG}|" app-config/application.yaml
+          
+      - name: Create GitOps Commit (CD Trigger)
+        run: |
+          cd app-config
+          git config --global user.email "ci-bot@nz-devops-corp.com"
+          git config --global user.name "CI/CD Deployment Bot"
+          git add application.yaml
+          git commit -m "ci(app): Automated deployment of app-source-code @ ${{ github.sha }}" || echo "No changes to commit."
+          git push
+        # ArgoCD detects this commit and deploys the new image!

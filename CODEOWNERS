@@ -1,0 +1,12 @@
+# File: app-source-code/CODEOWNERS (GOVERNANCE)
+# Define which teams are responsible for reviewing and approving changes.
+
+# Platform Team must approve infrastructure and configuration files
+/Dockerfile                       @NZ-DevOps-Corp/Platform-Team
+/requirements.txt                 @NZ-DevOps-Corp/Platform-Team
+
+# App Team owns the business logic
+/src/* @NZ-DevOps-Corp/App-Team
+
+# Security Team must approve CI/CD workflows
+.github/workflows/*.yml           @NZ-DevOps-Corp/Security-Team
